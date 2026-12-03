@@ -117,7 +117,9 @@ def compute_version_code(repo_root: Path) -> tuple[int, str]:
     parts = [int(p) for p in core.split(".")[:3]]
     while len(parts) < 3:
         parts.append(0)
-    version_code = parts[0] * 10000 + parts[1] * 100 + parts[2]
+    # Matches the versionCode Play Console reports for Tauri Android builds
+    # (1.4.0 -> 1004000), so the overlay and Tauri agree and stay monotonic.
+    version_code = parts[0] * 1000000 + parts[1] * 1000 + parts[2]
     return version_code, version_name
 
 

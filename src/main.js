@@ -82,6 +82,56 @@ let lastCreds = { username: '', password: '' };
 let lastStatus = null;
 let pendingUpdate = null;
 
+// ── Demo Mode (Play Store review access) ──
+// Lets a reviewer explore every screen without the physical campus Wi-Fi network.
+let demoMode = false;
+
+const DEMO_STATUS = {
+    state: 'wifi_city_online',
+    ssid: 'WifiCity',
+    is_wifi: true,
+    is_cellular: false,
+    is_wificity: true,
+    user_paused: false,
+    auto_enabled: true,
+    auth_failed: false,
+    portal_url: 'http://10.254.0.254:1000',
+    detail: null,
+};
+
+function setDemoBanner(show) {
+    const banner = document.getElementById('demo-banner');
+    if (banner) banner.style.display = show ? 'inline-block' : 'none';
+}
+
+function enterDemoMode() {
+    demoMode = true;
+    lastCreds = { username: 'play-review', password: 'demo' };
+    lastStatus = DEMO_STATUS;
+    if (statusInterval) {
+        clearInterval(statusInterval);
+        statusInterval = null;
+    }
+    clearLoginStatus();
+    setCardStatusMsg(null);
+    setDemoBanner(true);
+    document.getElementById('card-login').style.display = 'none';
+    document.getElementById('card-status').style.display = 'block';
+    renderStatus(DEMO_STATUS);
+    const wifiSettingsBtn = document.getElementById('btn-wifi-settings');
+    if (wifiSettingsBtn) wifiSettingsBtn.style.display = 'none';
+}
+
+function exitDemoMode() {
+    demoMode = false;
+    lastCreds = { username: '', password: '' };
+    setDemoBanner(false);
+    editingAccount = true;
+    showLoginView(false);
+    refreshStatus().catch(() => {});
+    startPolling();
+}
+
 function setLoginStatus(msg, type = 'info') {
     const el = document.getElementById('status-msg');
     el.textContent = msg;
@@ -278,6 +328,10 @@ function renderStatus(status) {
 }
 
 async function refreshStatus() {
+    if (demoMode) {
+        renderStatus(DEMO_STATUS);
+        return DEMO_STATUS;
+    }
     try {
         const status = await Backend.getNetworkStatus();
         renderStatus(status);
@@ -345,6 +399,10 @@ async function handleSaveAndConnect() {
 }
 
 async function handlePrimaryAction() {
+    if (demoMode) {
+        setCardStatusMsg('Demo mode: simulated campus status, no live network action.', 'info');
+        return;
+    }
     const btn = document.getElementById('btn-primary-action');
     const action = btn.dataset.action || 'check';
 
@@ -371,6 +429,10 @@ async function handlePrimaryAction() {
 }
 
 async function handleDisconnect() {
+    if (demoMode) {
+        setCardStatusMsg('Demo mode: disconnect is simulated.', 'info');
+        return;
+    }
     const btn = document.getElementById('btn-disconnect');
     btn.disabled = true;
     btn.textContent = 'Disconnecting…';
@@ -466,10 +528,16 @@ document.getElementById('btn-primary-action').addEventListener('click', handlePr
 document.getElementById('btn-disconnect').addEventListener('click', handleDisconnect);
 document.getElementById('btn-wifi-settings').addEventListener('click', () => Backend.openAndroidWifiSettings());
 document.getElementById('btn-logout').addEventListener('click', () => {
+    if (demoMode) {
+        exitDemoMode();
+        return;
+    }
     editingAccount = true;
     clearLoginStatus();
     showLoginView(Boolean(lastCreds.username && lastCreds.password));
 });
+
+document.getElementById('btn-demo').addEventListener('click', enterDemoMode);
 
 document.getElementById('btn-update').addEventListener('click', async () => {
     if (!pendingUpdate || !invoke) return;

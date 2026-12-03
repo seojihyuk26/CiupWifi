@@ -416,6 +416,20 @@ body {
   color: #a5b4fc;
 }
 
+/* ── Demo Mode Banner ── */
+.demo-banner {
+  background: rgba(99, 102, 241, 0.15);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  color: #a5b4fc;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  margin-bottom: 14px;
+  display: inline-block;
+}
+
 .footer-meta {
   color: #475569;
   font-size: 11px;
