@@ -160,6 +160,44 @@ fn start_wlan_watcher(notify: &Arc<Notify>) -> Option<WlanWatcher> {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn spawn_windows_ip_watchers(notify: Arc<Notify>) {
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn NotifyAddrChange(handle: *mut isize, overlapped: *mut std::ffi::c_void) -> u32;
+        fn NotifyRouteChange(handle: *mut isize, overlapped: *mut std::ffi::c_void) -> u32;
+    }
+
+    fn spawn_loop(
+        notify: Arc<Notify>,
+        watcher_fn: unsafe extern "system" fn(*mut isize, *mut std::ffi::c_void) -> u32,
+    ) {
+        std::thread::spawn(move || loop {
+            let mut handle: isize = 0;
+            let rc = unsafe { watcher_fn(&mut handle, std::ptr::null_mut()) };
+            if rc != 0 {
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            notify.notify_one();
+        });
+    }
+
+    spawn_loop(Arc::clone(&notify), NotifyAddrChange);
+    spawn_loop(notify, NotifyRouteChange);
+}
+
+fn retry_backoff_secs(consecutive_failures: u32) -> u64 {
+    if consecutive_failures == 0 {
+        30
+    } else {
+        let backoff = [3u64, 8, 15, 30];
+        let idx = ((consecutive_failures - 1) as usize).min(backoff.len() - 1);
+        backoff[idx]
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos_watcher {
     use std::ffi::c_void;
@@ -337,6 +375,8 @@ pub fn run_daemon() {
         let notify = Arc::new(Notify::new());
         #[cfg(target_os = "windows")]
         let _watcher = start_wlan_watcher(&notify);
+        #[cfg(target_os = "windows")]
+        spawn_windows_ip_watchers(Arc::clone(&notify));
         #[cfg(target_os = "macos")]
         macos_watcher::spawn_network_watcher(Arc::clone(&notify));
 
@@ -438,13 +478,7 @@ pub fn run_daemon() {
             };
 
             if on_wificity && !app_state.user_paused && !app_state.auth_failed {
-                let cadence_secs = if consecutive_failures == 0 {
-                    30u64
-                } else {
-                    let backoff = [5u64, 15, 30, 60];
-                    let idx = ((consecutive_failures - 1) as usize).min(backoff.len() - 1);
-                    backoff[idx]
-                };
+                let cadence_secs = retry_backoff_secs(consecutive_failures);
 
                 let due = match last_probe_at {
                     None => true,
@@ -461,6 +495,12 @@ pub fn run_daemon() {
                         match probe_res {
                             portal::ProbeResult::Online => {
                                 consecutive_failures = 0;
+                                let mut fresh = state::load_state(None);
+                                if fresh.last_error.is_some() || fresh.auth_failed {
+                                    fresh.last_error = None;
+                                    fresh.auth_failed = false;
+                                    let _ = state::save_state(None, &fresh);
+                                }
                             }
                             other @ (portal::ProbeResult::Captive { .. }
                             | portal::ProbeResult::Offline) => {
@@ -510,14 +550,7 @@ pub fn run_daemon() {
                     }
                 }
 
-                let wait_secs = if consecutive_failures == 0 {
-                    30u64
-                } else {
-                    let backoff = [5u64, 15, 30, 60];
-                    let idx = ((consecutive_failures - 1) as usize).min(backoff.len() - 1);
-                    backoff[idx]
-                };
-                next_wait = Duration::from_secs(wait_secs);
+                next_wait = Duration::from_secs(retry_backoff_secs(consecutive_failures));
             }
 
             tokio::select! {
@@ -525,6 +558,7 @@ pub fn run_daemon() {
                     unknown_ssid_probed = false;
                     last_probe_at = None;
                     wait_for_dhcp_settle().await;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
                 }
                 _ = tokio::time::sleep(next_wait) => {}
             }

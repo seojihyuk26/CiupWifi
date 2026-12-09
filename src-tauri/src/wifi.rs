@@ -234,16 +234,25 @@ fn get_windows_gateway() -> Option<String> {
         .ok()?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut best: Option<(u32, String)> = None;
     for line in stdout.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 4 && parts[0] == "0.0.0.0" && parts[1] == "0.0.0.0" {
             let gw = parts[2];
-            if gw.split('.').count() == 4 {
-                return Some(gw.to_string());
+            if gw.split('.').count() == 4
+                && gw.split('.').all(|o| o.parse::<u8>().is_ok())
+            {
+                let metric = parts
+                    .get(4)
+                    .and_then(|m| m.parse::<u32>().ok())
+                    .unwrap_or(u32::MAX);
+                if best.as_ref().map_or(true, |(best_m, _)| metric < *best_m) {
+                    best = Some((metric, gw.to_string()));
+                }
             }
         }
     }
-    None
+    best.map(|(_, gw)| gw)
 }
 
 #[cfg(target_os = "windows")]

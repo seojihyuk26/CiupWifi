@@ -24,7 +24,7 @@ pub enum LoginOutcome {
 
 fn build_probe_client() -> Result<Client, String> {
     Client::builder()
-        .timeout(Duration::from_millis(2500))
+        .timeout(Duration::from_millis(1800))
         .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(true)
         .build()
@@ -67,6 +67,13 @@ fn is_cloudflare_upgrade(loc: &str) -> bool {
     lower.starts_with("https://1.1.1.1")
         || lower.contains("cloudflare.com")
         || lower.contains("one.one.one.one")
+}
+
+fn is_google_dns_upgrade(loc: &str) -> bool {
+    let lower = loc.to_lowercase();
+    lower.starts_with("https://8.8.8.8")
+        || lower.contains("dns.google")
+        || lower.contains("google.com")
 }
 
 pub fn looks_like_login_form(html: &str) -> bool {
@@ -306,6 +313,7 @@ pub async fn probe_connectivity(gateway_hint: Option<&str>) -> ProbeResult {
 
     let endpoints = [
         "http://connectivitycheck.gstatic.com/generate_204",
+        "http://8.8.8.8/",
         "http://captive.apple.com/hotspot-detect.html",
         "http://detectportal.firefox.com/canonical.html",
         "http://www.msftconnecttest.com/connecttest.txt",
@@ -331,6 +339,9 @@ pub async fn probe_connectivity(gateway_hint: Option<&str>) -> ProbeResult {
         if let Some(loc_header) = resp.headers().get(reqwest::header::LOCATION) {
             if let Ok(loc) = loc_header.to_str() {
                 if endpoint == "http://1.1.1.1/" && is_cloudflare_upgrade(loc) {
+                    return ProbeResult::Online;
+                }
+                if endpoint == "http://8.8.8.8/" && is_google_dns_upgrade(loc) {
                     return ProbeResult::Online;
                 }
                 if let Some(resolved) = resolve_url(&final_url, loc) {
@@ -381,21 +392,18 @@ pub async fn probe_connectivity(gateway_hint: Option<&str>) -> ProbeResult {
         }
     }
 
-    // Dynamic gateway fallback across common FortiGate / captive portal ports and schemes
-    let mut hosts: Vec<String> = Vec::new();
+    // Dynamic gateway fallback across common FortiGate / captive portal ports and schemes (10.254.0.254 first)
+    let mut hosts: Vec<String> = vec!["10.254.0.254".to_string()];
     if let Some(gw) = gateway_hint {
         let trimmed = gw.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && trimmed != "10.254.0.254" {
             hosts.push(trimmed.to_string());
         }
     }
-    if !hosts.iter().any(|h| h == "10.254.0.254") {
-        hosts.push("10.254.0.254".to_string());
-    }
 
     let port_schemes = [
-        ("http", ""),
         ("http", ":1000"),
+        ("http", ""),
         ("https", ":1003"),
         ("http", ":8000"),
         ("http", ":8080"),
@@ -648,36 +656,35 @@ pub async fn login_with_probe(
 
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    match probe_connectivity(gateway_hint).await {
-        ProbeResult::Online => LoginOutcome::Success {
-            portal_url: Some(current_url.to_string()),
-            logout_url,
-        },
-        _ => {
-            if explicit_auth_fail {
-                return LoginOutcome::AuthFailed(
-                    "Invalid campus username or password.".to_string(),
-                );
-            }
-            if explicit_success_hint {
-                tokio::time::sleep(Duration::from_millis(800)).await;
-                if matches!(probe_connectivity(gateway_hint).await, ProbeResult::Online) {
-                    return LoginOutcome::Success {
-                        portal_url: Some(current_url.to_string()),
-                        logout_url,
-                    };
-                }
-            }
-            if looks_like_login_form(&post_body) {
-                LoginOutcome::AuthFailed(
-                    "Portal rejected login. Please verify your username and password.".to_string(),
-                )
-            } else {
-                LoginOutcome::Error(
-                    "Submitted portal login, waiting for network connectivity.".to_string(),
-                )
-            }
+    let wait_delays: &[u64] = if explicit_auth_fail {
+        &[700]
+    } else {
+        &[700, 1200, 1600]
+    };
+
+    for &delay_ms in wait_delays {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        if matches!(probe_connectivity(gateway_hint).await, ProbeResult::Online) {
+            return LoginOutcome::Success {
+                portal_url: Some(current_url.to_string()),
+                logout_url,
+            };
         }
+        if explicit_auth_fail {
+            return LoginOutcome::AuthFailed(
+                "Invalid campus username or password.".to_string(),
+            );
+        }
+    }
+
+    if looks_like_login_form(&post_body) {
+        LoginOutcome::AuthFailed(
+            "Portal rejected login. Please verify your username and password.".to_string(),
+        )
+    } else {
+        LoginOutcome::Error(
+            "Submitted portal login, waiting for network connectivity.".to_string(),
+        )
     }
 }
 

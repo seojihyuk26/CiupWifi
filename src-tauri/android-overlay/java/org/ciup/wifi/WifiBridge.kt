@@ -8,7 +8,9 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -255,6 +257,24 @@ class WifiBridge(
             WifiTriggerManager.register(activity)
         } else {
             WifiTriggerManager.unregister(activity)
+        }
+    }
+
+    @JavascriptInterface
+    fun isBatteryUnrestricted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = activity.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(activity.packageName)
+    }
+
+    @JavascriptInterface
+    fun openBatterySettings() {
+        activity.runOnUiThread {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${activity.packageName}")
+            )
+            activity.startActivity(intent)
         }
     }
 

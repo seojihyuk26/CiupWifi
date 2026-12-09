@@ -39,12 +39,11 @@ class WifiEventReceiver : BroadcastReceiver() {
 
         if (network == null) return
 
-        val isCaptiveEvent = intent.action == WifiTriggerManager.ACTION_CAPTIVE_EVENT
         val targetNetwork = network
         val pendingResult = goAsync()
         executor.execute {
             try {
-                WifiTriggerManager.handleWifiEvent(appCtx, targetNetwork, isCaptiveEvent)
+                WifiTriggerManager.handleWifiEvent(appCtx, targetNetwork, false)
             } finally {
                 pendingResult.finish()
             }

@@ -1,6 +1,6 @@
 {
   "productName": "CiupWifi",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "identifier": "org.ciup.wifi",
   "build": {
     "frontendDist": "../src"

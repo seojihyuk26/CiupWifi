@@ -134,6 +134,13 @@ object WifiPortalClient {
             lower.contains("one.one.one.one")
     }
 
+    private fun isGoogleDnsUpgrade(loc: String): Boolean {
+        val lower = loc.lowercase(Locale.ROOT)
+        return lower.startsWith("https://8.8.8.8") ||
+            lower.contains("dns.google") ||
+            lower.contains("google.com")
+    }
+
     fun looksLikeLoginForm(html: String): Boolean {
         val lower = html.lowercase(Locale.ROOT)
         return (lower.contains("<form") && lower.contains("password")) ||
@@ -283,6 +290,7 @@ object WifiPortalClient {
     fun probeConnectivity(network: Network, gatewayHints: List<String> = emptyList()): ProbeResult {
         val endpoints = listOf(
             "http://connectivitycheck.gstatic.com/generate_204",
+            "http://8.8.8.8/",
             "http://captive.apple.com/hotspot-detect.html",
             "http://detectportal.firefox.com/canonical.html",
             "http://www.msftconnecttest.com/connecttest.txt",
@@ -304,6 +312,9 @@ object WifiPortalClient {
                 val loc = conn.getHeaderField("Location")
                 if (!loc.isNullOrBlank()) {
                     if (endpoint == "http://1.1.1.1/" && isCloudflareUpgrade(loc)) {
+                        return ProbeResult.Online
+                    }
+                    if (endpoint == "http://8.8.8.8/" && isGoogleDnsUpgrade(loc)) {
                         return ProbeResult.Online
                     }
                     resolveUrl(url, loc)?.let { resolved ->
@@ -347,14 +358,14 @@ object WifiPortalClient {
             }
         }
 
-        // Dynamic gateway fallback across common ports/schemes
+        // Dynamic gateway fallback across common ports/schemes (10.254.0.254 first)
         val hosts = LinkedHashSet<String>()
-        gatewayHints.map { it.trim() }.filter { it.isNotEmpty() }.forEach { hosts.add(it) }
         hosts.add("10.254.0.254")
+        gatewayHints.map { it.trim() }.filter { it.isNotEmpty() }.forEach { hosts.add(it) }
 
         val portSchemes = listOf(
-            "http" to "",
             "http" to ":1000",
+            "http" to "",
             "http" to ":8000",
             "http" to ":8080",
             "https" to ":1003",
@@ -409,6 +420,42 @@ object WifiPortalClient {
         if (cookies.isNotEmpty()) {
             conn.setRequestProperty("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
         }
+    }
+
+    fun fetchPortalSnippet(network: Network, portalUrl: String): String? {
+        var current = try {
+            URL(portalUrl)
+        } catch (_: Exception) {
+            return null
+        }
+        val cookies = LinkedHashMap<String, String>()
+        for (hop in 0 until 3) {
+            try {
+                val resp = executeHttpHop(network, current, timeoutMs = 4000, cookies = cookies)
+                current = resp.effectiveUrl
+                val loc = resp.location
+                if (resp.code in 300..399 && !loc.isNullOrBlank()) {
+                    val next = resolveUrl(current, loc) ?: break
+                    current = next
+                    continue
+                }
+                if (resp.body.isNotEmpty()) {
+                    val nextRedir = extractRedirectFromHtml(resp.body, current)
+                    if (nextRedir != null && !looksLikeLoginForm(resp.body)) {
+                        val nextUrl = try { URL(nextRedir) } catch (_: Exception) { null }
+                        if (nextUrl != null && nextUrl.toString() != current.toString()) {
+                            current = nextUrl
+                            continue
+                        }
+                    }
+                    return resp.body
+                }
+                break
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        return null
     }
 
     fun login(
@@ -571,40 +618,28 @@ object WifiPortalClient {
             lowerBody.contains("welcome") ||
             postBody.contains("Success")
 
-        try {
-            Thread.sleep(700)
-        } catch (_: InterruptedException) {
-        }
-
-        if (probeConnectivity(network, gatewayHints) is ProbeResult.Online) {
-            return LoginResult(
-                ok = true,
-                portalUrl = currentUrl.toString(),
-                logoutUrl = logoutUrl,
-                message = "Connected to WifiCity."
-            )
-        }
-
-        if (explicitAuthFail) {
-            return LoginResult(
-                ok = false,
-                authFailed = true,
-                portalUrl = currentUrl.toString(),
-                message = "Invalid campus username or password."
-            )
-        }
-
-        if (explicitSuccessHint) {
+        val waitDelays = if (explicitAuthFail) listOf(700L) else listOf(700L, 1100L, 1500L)
+        for (delayMs in waitDelays) {
             try {
-                Thread.sleep(800)
+                Thread.sleep(delayMs)
             } catch (_: InterruptedException) {
             }
+
             if (probeConnectivity(network, gatewayHints) is ProbeResult.Online) {
                 return LoginResult(
                     ok = true,
                     portalUrl = currentUrl.toString(),
                     logoutUrl = logoutUrl,
                     message = "Connected to WifiCity."
+                )
+            }
+
+            if (explicitAuthFail) {
+                return LoginResult(
+                    ok = false,
+                    authFailed = true,
+                    portalUrl = currentUrl.toString(),
+                    message = "Invalid campus username or password."
                 )
             }
         }

@@ -18,9 +18,18 @@ class WifiAuthJobService : JobService() {
         val appCtx = applicationContext
         executor.execute {
             try {
+                WifiTriggerManager.registerNetworkCallbackOnly(appCtx)
                 val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                 val targetNet = findWifiNetwork(cm)
                 if (targetNet != null) {
+                    val caps = cm.getNetworkCapabilities(targetNet)
+                    val hasCaptive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
+                    val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                    val gateways = WifiTriggerManager.extractGateways(cm, targetNet)
+                    val prefs = appCtx.getSharedPreferences(WifiTriggerManager.PREFS_NAME, Context.MODE_PRIVATE)
+                    if (isValidated && !hasCaptive && !WifiTriggerManager.isCiupGateway(gateways, prefs)) {
+                        return@execute
+                    }
                     WifiTriggerManager.handleCaptiveNetwork(appCtx, targetNet, forceUserInitiated = false)
                 }
             } finally {

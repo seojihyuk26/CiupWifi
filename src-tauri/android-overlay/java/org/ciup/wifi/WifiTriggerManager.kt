@@ -34,26 +34,21 @@ object WifiTriggerManager {
     const val KEY_LAST_AUTH_NET_HANDLE = "last_auth_net_handle"
     const val KEY_KNOWN_GATEWAYS = "known_ciup_gateways"
 
-    const val ACTION_CAPTIVE_EVENT = "org.ciup.wifi.ACTION_CAPTIVE_EVENT"
     const val ACTION_WIFI_EVENT = "org.ciup.wifi.ACTION_WIFI_EVENT"
-    private const val REQ_CAPTIVE_PI = 2610
     private const val REQ_WIFI_PI = 2612
     private const val JOB_ID_RETRY = 2613
+    private const val JOB_ID_WATCHDOG = 2614
 
     private val authInFlight = AtomicBoolean(false)
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun buildCaptiveRequest(): NetworkRequest =
-        NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
-            .build()
-
     private fun buildWifiRequest(): NetworkRequest =
         NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             .build()
 
     private fun getMutablePendingIntent(context: Context, action: String, reqCode: Int): PendingIntent {
@@ -69,20 +64,12 @@ object WifiTriggerManager {
         return PendingIntent.getBroadcast(context, reqCode, intent, flags)
     }
 
-    fun register(context: Context) {
+    fun registerNetworkCallbackOnly(context: Context) {
         val appCtx = context.applicationContext
         val p = prefs(appCtx)
         if (!p.getBoolean(KEY_AUTO_ENABLED, true)) return
 
         val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        try {
-            cm.registerNetworkCallback(
-                buildCaptiveRequest(),
-                getMutablePendingIntent(appCtx, ACTION_CAPTIVE_EVENT, REQ_CAPTIVE_PI)
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to register captive network callback: ${e.message}")
-        }
         try {
             cm.registerNetworkCallback(
                 buildWifiRequest(),
@@ -93,6 +80,40 @@ object WifiTriggerManager {
         }
     }
 
+    private fun configureJobNetwork(builder: JobInfo.Builder): JobInfo.Builder {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            builder.setRequiredNetwork(buildWifiRequest())
+        } else {
+            builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        }
+        return builder
+    }
+
+    fun register(context: Context) {
+        val appCtx = context.applicationContext
+        val p = prefs(appCtx)
+        if (!p.getBoolean(KEY_AUTO_ENABLED, true)) return
+
+        registerNetworkCallbackOnly(appCtx)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+            val watchdog = configureJobNetwork(
+                JobInfo.Builder(
+                    JOB_ID_WATCHDOG,
+                    ComponentName(appCtx, WifiAuthJobService::class.java)
+                )
+            )
+                .setPeriodic(15 * 60_000L)
+                .setPersisted(true)
+            try {
+                js.schedule(watchdog.build())
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to schedule watchdog job: ${e.message}")
+            }
+        }
+    }
+
     fun scheduleRetryJob(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
         val appCtx = context.applicationContext
@@ -100,13 +121,14 @@ object WifiTriggerManager {
         if (!p.getBoolean(KEY_AUTO_ENABLED, true)) return
 
         val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
-        val builder = JobInfo.Builder(
-            JOB_ID_RETRY,
-            ComponentName(appCtx, WifiAuthJobService::class.java)
+        val builder = configureJobNetwork(
+            JobInfo.Builder(
+                JOB_ID_RETRY,
+                ComponentName(appCtx, WifiAuthJobService::class.java)
+            )
         )
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-            .setMinimumLatency(6_000L)
-            .setOverrideDeadline(30_000L)
+            .setMinimumLatency(4_000L)
+            .setOverrideDeadline(25_000L)
         try {
             js.schedule(builder.build())
         } catch (e: Exception) {
@@ -117,19 +139,15 @@ object WifiTriggerManager {
     fun unregister(context: Context) {
         val appCtx = context.applicationContext
         val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        for ((action, code) in listOf(
-            ACTION_CAPTIVE_EVENT to REQ_CAPTIVE_PI,
-            ACTION_WIFI_EVENT to REQ_WIFI_PI
-        )) {
-            try {
-                cm?.unregisterNetworkCallback(getMutablePendingIntent(appCtx, action, code))
-            } catch (_: Exception) {
-            }
+        try {
+            cm?.unregisterNetworkCallback(getMutablePendingIntent(appCtx, ACTION_WIFI_EVENT, REQ_WIFI_PI))
+        } catch (_: Exception) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             val js = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             try {
                 js?.cancel(JOB_ID_RETRY)
+                js?.cancel(JOB_ID_WATCHDOG)
             } catch (_: Exception) {
             }
         }
@@ -174,7 +192,7 @@ object WifiTriggerManager {
         return htmlLower.contains("ft_un") && htmlLower.contains("ft_pd")
     }
 
-    fun handleWifiEvent(context: Context, network: Network, isCaptiveEvent: Boolean) {
+    fun handleWifiEvent(context: Context, network: Network, @Suppress("UNUSED_PARAMETER") isCaptiveEvent: Boolean = false) {
         val appCtx = context.applicationContext
         val p = prefs(appCtx)
         if (!p.getBoolean(KEY_AUTO_ENABLED, true)) return
@@ -183,19 +201,22 @@ object WifiTriggerManager {
         val caps = cm.getNetworkCapabilities(network)
         var gateways = extractGateways(cm, network)
 
-        if (!isCaptiveEvent) {
-            val hasCaptive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
-            val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-            // Fast 1ms exit when sitting on normal home Wi-Fi that is already validated
-            if (isValidated && !hasCaptive && !isCiupGateway(gateways, p)) {
-                return
-            }
-            if (gateways.isEmpty()) {
+        val hasCaptive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
+        val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        // Fast 1ms exit when sitting on normal home Wi-Fi that is already validated
+        if (isValidated && !hasCaptive && !isCiupGateway(gateways, p)) {
+            return
+        }
+
+        if (gateways.isEmpty()) {
+            for (attempt in 0 until 7) {
                 try {
-                    Thread.sleep(700)
+                    Thread.sleep(400)
                 } catch (_: InterruptedException) {
+                    break
                 }
                 gateways = extractGateways(cm, network)
+                if (gateways.isNotEmpty()) break
             }
         }
 
@@ -290,7 +311,14 @@ object WifiTriggerManager {
                     }.toString()
                 }
                 is WifiPortalClient.ProbeResult.Captive -> {
-                    if (!forceUserInitiated && !isCiupPortal(gateways, probe.portalUrl, probe.initialHtml, p)) {
+                    val isKnownPortal = isCiupPortal(gateways, probe.portalUrl, probe.initialHtml, p) ||
+                        (probe.initialHtml == null && isCiupPortal(
+                            gateways,
+                            probe.portalUrl,
+                            WifiPortalClient.fetchPortalSnippet(network, probe.portalUrl),
+                            p
+                        ))
+                    if (!forceUserInitiated && !isKnownPortal) {
                         return JSONObject().apply {
                             put("ok", false)
                             put("auth_failed", false)
@@ -299,13 +327,6 @@ object WifiTriggerManager {
                     }
                 }
                 is WifiPortalClient.ProbeResult.Offline -> {
-                    if (!forceUserInitiated && !isCiupGateway(gateways, p)) {
-                        return JSONObject().apply {
-                            put("ok", false)
-                            put("auth_failed", false)
-                            put("message", "Captive portal not detected on WifiCity.")
-                        }.toString()
-                    }
                     if (!forceUserInitiated) {
                         scheduleRetryJob(appCtx)
                         return JSONObject().apply {

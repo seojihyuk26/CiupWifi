@@ -74,6 +74,21 @@ const Backend = {
     openAndroidWifiSettings() {
         if (hasAndroidBridge()) window.AndroidWifi.openWifiSettings();
     },
+    isBatteryUnrestricted() {
+        if (hasAndroidBridge() && typeof window.AndroidWifi.isBatteryUnrestricted === 'function') {
+            try {
+                return Boolean(window.AndroidWifi.isBatteryUnrestricted());
+            } catch {
+                return true;
+            }
+        }
+        return true;
+    },
+    openAndroidBatterySettings() {
+        if (hasAndroidBridge() && typeof window.AndroidWifi.openBatterySettings === 'function') {
+            window.AndroidWifi.openBatterySettings();
+        }
+    },
 };
 
 let statusInterval = null;
@@ -219,6 +234,7 @@ function renderStatus(status) {
 
     const primaryBtn = document.getElementById('btn-primary-action');
     const disconnectBtn = document.getElementById('btn-disconnect');
+    const batteryBtn = document.getElementById('btn-battery-settings');
     const wifiSettingsBtn = document.getElementById('btn-wifi-settings');
 
     userEl.textContent = lastCreds.username || '—';
@@ -231,6 +247,9 @@ function renderStatus(status) {
     }
 
     wifiSettingsBtn.style.display = hasAndroidBridge() ? 'block' : 'none';
+    if (batteryBtn) {
+        batteryBtn.style.display = (hasAndroidBridge() && !demoMode && !Backend.isBatteryUnrestricted()) ? 'block' : 'none';
+    }
     setCardStatusMsg(null);
 
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -527,6 +546,7 @@ document.getElementById('btn-cancel-edit').addEventListener('click', () => {
 document.getElementById('btn-primary-action').addEventListener('click', handlePrimaryAction);
 document.getElementById('btn-disconnect').addEventListener('click', handleDisconnect);
 document.getElementById('btn-wifi-settings').addEventListener('click', () => Backend.openAndroidWifiSettings());
+document.getElementById('btn-battery-settings')?.addEventListener('click', () => Backend.openAndroidBatterySettings());
 document.getElementById('btn-logout').addEventListener('click', () => {
     if (demoMode) {
         exitDemoMode();
