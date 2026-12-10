@@ -67,7 +67,7 @@ jobs:
             - **macOS**: `CiupWifi_*_universal.dmg` (Gatekeeper: System Settings -> Privacy & Security -> Open Anyway)
             - **Android**: `CiupWifi.apk`
             - **iOS / iPadOS / Web**: [Greasy Fork Userscript](https://greasyfork.org/fr/scripts/488569-cite-university-wifi-auto-login-script)
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
 
@@ -230,7 +230,7 @@ jobs:
         with:
           files: release-apks/*
           tag_name: ${{ env.RELEASE_TAG }}
-          draft: true
+          draft: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
