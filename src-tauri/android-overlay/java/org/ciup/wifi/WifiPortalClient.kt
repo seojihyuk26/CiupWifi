@@ -57,6 +57,17 @@ object WifiPortalClient {
             (octets[0] == 172 && octets[1] in 16..31)
     }
 
+    private fun isAllowedPortalUrl(url: URL): Boolean {
+        val scheme = url.protocol.lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") return false
+        val host = url.host.trimEnd('.').lowercase(Locale.ROOT)
+        if (isPrivateIpv4(host)) return true
+        return host == "ciup.fr" ||
+            host.endsWith(".ciup.fr") ||
+            host == "wificity.fr" ||
+            host.endsWith(".wificity.fr")
+    }
+
     private fun privateHttpFallbacks(url: URL): List<URL> {
         if (!url.protocol.equals("https", ignoreCase = true) || !isPrivateIpv4(url.host)) {
             return emptyList()
@@ -561,6 +572,13 @@ object WifiPortalClient {
         } catch (_: Exception) {
             currentUrl
         }
+        if (!isAllowedPortalUrl(currentUrl) || !isAllowedPortalUrl(postUrl)) {
+            return LoginResult(
+                ok = false,
+                portalUrl = currentUrl.toString(),
+                message = "Refused to send credentials to untrusted external host."
+            )
+        }
         var postBody = ""
         var finalPostUrl = postUrl
 
@@ -662,7 +680,9 @@ object WifiPortalClient {
 
     fun logout(network: Network, logoutUrl: String) {
         try {
-            executeHttpHop(network, URL(logoutUrl), timeoutMs = 4000, cookies = LinkedHashMap())
+            val url = URL(logoutUrl)
+            if (!isAllowedPortalUrl(url)) return
+            executeHttpHop(network, url, timeoutMs = 4000, cookies = LinkedHashMap())
         } catch (_: Exception) {
         }
     }

@@ -26,9 +26,25 @@ fn build_probe_client() -> Result<Client, String> {
     Client::builder()
         .timeout(Duration::from_millis(1800))
         .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(true)
         .build()
         .map_err(|e| e.to_string())
+}
+
+pub fn is_allowed_portal_url(url: &Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let host = match url.host_str() {
+        Some(h) => h.trim_end_matches('.').to_lowercase(),
+        None => return false,
+    };
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return ip.is_private();
+    }
+    host == "ciup.fr"
+        || host.ends_with(".ciup.fr")
+        || host == "wificity.fr"
+        || host.ends_with(".wificity.fr")
 }
 
 fn build_fast_gateway_client() -> Result<Client, String> {
@@ -581,8 +597,18 @@ pub async fn login_with_probe(
         }
     }
 
+    let parsed_action = match Url::parse(&action_url) {
+        Ok(u) => u,
+        Err(e) => return LoginOutcome::Error(format!("Invalid portal action URL: {}", e)),
+    };
+    if !is_allowed_portal_url(&current_url) || !is_allowed_portal_url(&parsed_action) {
+        return LoginOutcome::Error(
+            "Refused to send credentials to untrusted external host.".to_string(),
+        );
+    }
+
     let post_resp = match client
-        .post(&action_url)
+        .post(parsed_action)
         .header(reqwest::header::REFERER, current_url.as_str())
         .form(&form_data)
         .send()
@@ -654,8 +680,6 @@ pub async fn login_with_probe(
         || lower_body.contains("welcome")
         || post_body.contains("Success");
 
-    tokio::time::sleep(Duration::from_millis(700)).await;
-
     let wait_delays: &[u64] = if explicit_auth_fail {
         &[700]
     } else {
@@ -689,8 +713,12 @@ pub async fn login_with_probe(
 }
 
 pub async fn logout_from_portal(logout_url: &str) {
+    let url = match Url::parse(logout_url) {
+        Ok(u) if is_allowed_portal_url(&u) => u,
+        _ => return,
+    };
     if let Ok(client) = build_probe_client() {
-        let _ = client.get(logout_url).send().await;
+        let _ = client.get(url).send().await;
     }
 }
 

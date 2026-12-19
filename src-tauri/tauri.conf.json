@@ -1,12 +1,15 @@
 {
   "productName": "CiupWifi",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "identifier": "org.ciup.wifi",
   "build": {
     "frontendDist": "../src"
   },
   "app": {
     "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    },
     "windows": [
       {
         "title": "CiupWifi",

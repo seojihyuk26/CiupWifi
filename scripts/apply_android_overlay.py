@@ -46,6 +46,7 @@ def patch_manifest(manifest_path: Path) -> None:
 
     app_el.set(android_attr("usesCleartextTraffic"), "true")
     app_el.set(android_attr("networkSecurityConfig"), "@xml/network_security_config")
+    app_el.set(android_attr("allowBackup"), "false")
 
     # Receiver: .WifiEventReceiver (OS-triggered ConnectivityManager PendingIntent)
     if not any(

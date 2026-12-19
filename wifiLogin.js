@@ -127,7 +127,11 @@ function scheduleRelogin() {
         ` Proactive re-login scheduled at ${reloginAt.toLocaleTimeString()}.`
     );
 
-    const portalTarget = GM_getValue(KEY.PORTAL_ORIGIN, "http://10.254.0.254") + "/";
+    const rawOrigin = String(GM_getValue(KEY.PORTAL_ORIGIN, "http://10.254.0.254") || "");
+    const safeOrigin = (rawOrigin.startsWith("http://10.254.0.254") || rawOrigin.startsWith("https://10.254.0.254"))
+        ? rawOrigin.replace(/\/+$/, "")
+        : "http://10.254.0.254";
+    const portalTarget = safeOrigin + "/";
     if (delay <= 0) {
         // Already past predicted expiry – re-login immediately
         GM_setValue(KEY.PROACTIVE, true);

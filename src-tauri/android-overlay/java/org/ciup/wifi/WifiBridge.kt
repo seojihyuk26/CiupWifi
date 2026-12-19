@@ -181,13 +181,7 @@ class WifiBridge(
 
     @JavascriptInterface
     fun saveCredentials(username: String, password: String): String {
-        val prefs = activity.getSharedPreferences(WifiTriggerManager.PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(WifiTriggerManager.KEY_USERNAME, username)
-            .putString(WifiTriggerManager.KEY_PASSWORD, password)
-            .putBoolean(WifiTriggerManager.KEY_AUTH_FAILED, false)
-            .remove(WifiTriggerManager.KEY_LAST_ERROR)
-            .apply()
+        WifiTriggerManager.saveCredentials(activity, username, password)
         WifiTriggerManager.register(activity)
         return JSONObject().apply { put("ok", true) }.toString()
     }
@@ -197,7 +191,7 @@ class WifiBridge(
         val prefs = activity.getSharedPreferences(WifiTriggerManager.PREFS_NAME, Context.MODE_PRIVATE)
         return JSONObject().apply {
             put("username", prefs.getString(WifiTriggerManager.KEY_USERNAME, "") ?: "")
-            put("password", prefs.getString(WifiTriggerManager.KEY_PASSWORD, "") ?: "")
+            put("password", WifiTriggerManager.loadPassword(prefs))
         }.toString()
     }
 

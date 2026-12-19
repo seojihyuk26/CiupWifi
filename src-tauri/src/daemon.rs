@@ -578,6 +578,15 @@ fn resolve_macos_exe(current_exe: &std::path::Path) -> String {
     raw
 }
 
+#[cfg(target_os = "macos")]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 pub fn setup_background_task_internal(enable: bool) -> Result<(), String> {
     let mut app_state = state::load_state(None);
     app_state.auto_enabled = enable;
@@ -643,7 +652,7 @@ pub fn setup_background_task_internal(enable: bool) -> Result<(), String> {
 
         #[cfg(target_os = "macos")]
         {
-            let stable_exe = resolve_macos_exe(&current_exe);
+            let stable_exe = xml_escape(&resolve_macos_exe(&current_exe));
             if let Ok(home) = std::env::var("HOME") {
                 let plist_path = std::path::PathBuf::from(home)
                     .join("Library/LaunchAgents/org.ciup.wifi.plist");

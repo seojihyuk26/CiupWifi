@@ -453,6 +453,61 @@ pub mod commands {
         l_parts.len() > c_parts.len()
     }
 
+    fn is_trusted_release_url(url_str: &str) -> bool {
+        match reqwest::Url::parse(url_str) {
+            Ok(u) => {
+                u.scheme() == "https"
+                    && u.host_str() == Some("github.com")
+                    && u.path().starts_with("/seojihyuk26/CiupWifi/releases/download/")
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn is_trusted_download_redirect(url: &reqwest::Url) -> bool {
+        if url.scheme() != "https" {
+            return false;
+        }
+        match url.host_str() {
+            Some("github.com") => true,
+            Some(h) => h.ends_with(".githubusercontent.com"),
+            None => false,
+        }
+    }
+
+    fn sanitize_update_asset_name(name: &str) -> Result<String, String> {
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+            || name.contains('\0')
+        {
+            return Err("Invalid update filename.".to_string());
+        }
+        let base = std::path::Path::new(name)
+            .file_name()
+            .and_then(|f| f.to_str())
+            .ok_or_else(|| "Invalid update filename.".to_string())?;
+        if base != name {
+            return Err("Invalid update filename.".to_string());
+        }
+
+        #[cfg(target_os = "windows")]
+        let valid_ext = base.ends_with(".exe");
+        #[cfg(target_os = "macos")]
+        let valid_ext = base.ends_with(".dmg");
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
+        let valid_ext =
+            base.ends_with(".tar.gz") || base.ends_with(".deb") || base.ends_with(".AppImage");
+        #[cfg(target_os = "android")]
+        let valid_ext = false;
+
+        if !valid_ext {
+            return Err("Unexpected update file extension.".to_string());
+        }
+        Ok(base.to_string())
+    }
+
     #[tauri::command]
     pub async fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
         #[cfg(target_os = "android")]
@@ -511,6 +566,10 @@ pub mod commands {
                     .and_then(|u| u.as_str())
                     .unwrap_or("");
 
+                if !is_trusted_release_url(url) {
+                    continue;
+                }
+
                 #[cfg(target_os = "windows")]
                 if name.ends_with(".exe") {
                     download_url = url.to_string();
@@ -565,22 +624,36 @@ pub mod commands {
             return Err("Updates on Android are managed by Google Play.".to_string());
         }
 
+        if !is_trusted_release_url(&download_url) {
+            return Err("Refused untrusted update download URL.".to_string());
+        }
+        let safe_name = sanitize_update_asset_name(&asset_name)?;
+
         let client = Client::builder()
             .user_agent("CiupWifi-App")
             .timeout(std::time::Duration::from_secs(120))
             .build()
             .map_err(|e| e.to_string())?;
 
-        let bytes = client
+        let resp = client
             .get(&download_url)
             .send()
             .await
-            .map_err(|e| format!("Download failed: {}", e))?
+            .map_err(|e| format!("Download failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("Download failed with HTTP {}", resp.status()));
+        }
+        if !is_trusted_download_redirect(resp.url()) {
+            return Err("Refused untrusted update redirect target.".to_string());
+        }
+
+        let bytes = resp
             .bytes()
             .await
             .map_err(|e| format!("Reading download data failed: {}", e))?;
 
-        let temp_file = std::env::temp_dir().join(&asset_name);
+        let temp_file = std::env::temp_dir().join(&safe_name);
         std::fs::write(&temp_file, &bytes)
             .map_err(|e| format!("Saving update file failed: {}", e))?;
 

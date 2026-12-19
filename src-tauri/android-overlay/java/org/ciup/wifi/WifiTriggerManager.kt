@@ -44,6 +44,29 @@ object WifiTriggerManager {
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun loadPassword(p: SharedPreferences): String {
+        val raw = p.getString(KEY_PASSWORD, "") ?: ""
+        if (raw.isEmpty()) return ""
+        if (CredentialCipher.isEncrypted(raw)) {
+            return CredentialCipher.decrypt(raw)
+        }
+        val encrypted = CredentialCipher.encrypt(raw)
+        if (CredentialCipher.isEncrypted(encrypted)) {
+            p.edit().putString(KEY_PASSWORD, encrypted).apply()
+        }
+        return raw
+    }
+
+    fun saveCredentials(context: Context, username: String, password: String) {
+        val p = prefs(context.applicationContext)
+        p.edit()
+            .putString(KEY_USERNAME, username)
+            .putString(KEY_PASSWORD, CredentialCipher.encrypt(password))
+            .putBoolean(KEY_AUTH_FAILED, false)
+            .remove(KEY_LAST_ERROR)
+            .apply()
+    }
+
     private fun buildWifiRequest(): NetworkRequest =
         NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -231,7 +254,7 @@ object WifiTriggerManager {
         val appCtx = context.applicationContext
         val p = prefs(appCtx)
         val user = p.getString(KEY_USERNAME, "") ?: ""
-        val pass = p.getString(KEY_PASSWORD, "") ?: ""
+        val pass = loadPassword(p)
 
         if (user.isEmpty() || pass.isEmpty()) {
             return JSONObject().apply {
